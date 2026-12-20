@@ -7,6 +7,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+data class AppInfo(val title: String, val uri: String)
+
 /** Sony BRAVIA IP Control (IRCC / REST) クライアント。認証は PSK または PIN登録で得たクッキー。 */
 class BraviaClient(
     private val host: String,
@@ -31,7 +33,19 @@ class BraviaClient(
         const val DISPLAY = "AAAAAQAAAAEAAAA6Aw=="
         const val BACK = "AAAAAgAAAJcAAAAjAw=="
         const val OPTIONS = "AAAAAgAAAJcAAAA2Aw=="
-        const val GUIDE = "AAAAAgAAAJcAAAAoAw=="
+        const val EPG = "AAAAAgAAAKQAAABbAw=="
+        const val SUBTITLE = "AAAAAgAAAJcAAAAoAw=="
+        const val DDATA = "AAAAAgAAAJcAAAAVAw=="
+        const val DIGITAL = "AAAAAgAAAJcAAAAyAw=="
+        const val BS = "AAAAAgAAAJcAAAAsAw=="
+        const val CS = "AAAAAgAAAJcAAAArAw=="
+        const val RED = "AAAAAgAAAJcAAAAlAw=="
+        const val GREEN = "AAAAAgAAAJcAAAAmAw=="
+        const val YELLOW = "AAAAAgAAAJcAAAAnAw=="
+        const val BLUE = "AAAAAgAAAJcAAAAkAw=="
+        const val PREV = "AAAAAgAAAJcAAAA8Aw=="
+        const val NEXT = "AAAAAgAAAJcAAAA9Aw=="
+        const val PIC_OFF = "AAAAAQAAAAEAAAA+Aw=="
         const val PLAY = "AAAAAgAAAJcAAAAaAw=="
         const val PAUSE = "AAAAAgAAAJcAAAAZAw=="
         const val STOP = "AAAAAgAAAJcAAAAYAw=="
@@ -171,6 +185,24 @@ class BraviaClient(
     suspend fun getPowerStatus(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             rest("system", "getPowerStatus", "[]").getJSONArray("result").getJSONObject(0).getString("status")
+        }
+    }
+
+    /** TVにインストール済みのアプリ一覧(タイトルとURI)。 */
+    suspend fun getApplicationList(): Result<List<AppInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val arr = rest("appControl", "getApplicationList", "[]").getJSONArray("result").getJSONArray(0)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                AppInfo(o.getString("title"), o.getString("uri"))
+            }
+        }
+    }
+
+    suspend fun launchApp(uri: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            rest("appControl", "setActiveApp", "[${JSONObject().put("uri", uri)}]")
+            Unit
         }
     }
 

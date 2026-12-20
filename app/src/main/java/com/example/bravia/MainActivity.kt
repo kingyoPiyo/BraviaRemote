@@ -1,12 +1,14 @@
 package com.example.bravia
 
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,12 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.bravia.BraviaClient.Code
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -41,6 +47,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val PAGE_TITLES = listOf("操作", "チャンネル", "入力・アプリ")
+
 @Composable
 fun RemoteScreen() {
     val ctx = LocalContext.current
@@ -51,8 +59,10 @@ fun RemoteScreen() {
     var showAdd by remember { mutableStateOf(tvs.isEmpty()) }
     var menuOpen by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val pagerState = rememberPagerState(pageCount = { PAGE_TITLES.size })
     val client = remember(tv) { tv?.let { BraviaClient(it.host, it.psk, it.cookie) } }
 
     fun send(code: String) {
@@ -75,14 +85,39 @@ fun RemoteScreen() {
         }
     }
 
+    fun loadApps() {
+        val c = client ?: return
+        scope.launch {
+            c.getApplicationList()
+                .onSuccess { apps = it }
+                .onFailure { status = "アプリ一覧を取得できません: ${it.message}" }
+        }
+    }
+
+    fun launchApp(uri: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val c = client ?: return
+        scope.launch {
+            c.launchApp(uri)
+                .onSuccess { status = "" }
+                .onFailure { status = "アプリ起動失敗: ${it.message}" }
+        }
+    }
+
+    LaunchedEffect(client) {
+        apps = emptyList()
+        loadApps()
+    }
+
+    val onSend: (String) -> Unit = { send(it) }
+
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         // ヘッダー: テレビ選択
         Box {
@@ -132,109 +167,52 @@ fun RemoteScreen() {
             )
         }
 
-        // 電源 / 入力切替 / ミュート
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.PowerSettingsNew,
-                color = Color(0xFFB3261E)) { togglePower() }
-            RemoteButton(Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.Input, label = "入力切替") {
-                send(BraviaClient.Code.INPUT)
-            }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.VolumeOff, label = "ミュート") {
-                send(BraviaClient.Code.MUTE)
+        // ページタブ
+        Row(Modifier.fillMaxWidth()) {
+            PAGE_TITLES.forEachIndexed { i, title ->
+                val selected = pagerState.currentPage == i
+                Text(
+                    title,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { scope.launch { pagerState.animateScrollToPage(i) } }
+                        .padding(vertical = 8.dp),
+                    textAlign = TextAlign.Center,
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
+        HorizontalDivider()
 
-        // HDMI直接切替
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                "HDMI1" to BraviaClient.Code.HDMI1, "HDMI2" to BraviaClient.Code.HDMI2,
-                "HDMI3" to BraviaClient.Code.HDMI3, "HDMI4" to BraviaClient.Code.HDMI4
-            ).forEach { (name, code) ->
-                RemoteButton(Modifier.weight(1f), label = name, small = true) { send(code) }
-            }
-        }
-
-        // テンキー 1〜12 (10 は 0 キーと同じコード)
-        for (row in listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9), listOf(10, 11, 12))) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { n ->
-                    RemoteButton(Modifier.weight(1f), label = "$n", big = true) {
-                        send(BraviaClient.Code.num(n))
-                    }
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RemoteButton(Modifier.weight(1f), label = "情報") { send(BraviaClient.Code.DISPLAY) }
-            RemoteButton(Modifier.weight(1f), label = "番組表") { send(BraviaClient.Code.GUIDE) }
-        }
-
-        // 音量 / 十字キー / チャンネル
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.VolumeUp, repeat = true,
-                    tall = true) { send(BraviaClient.Code.VOL_UP) }
-                Text("音量", fontSize = 12.sp)
-                RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.VolumeDown, repeat = true,
-                    tall = true) { send(BraviaClient.Code.VOL_DOWN) }
-            }
-            Column(Modifier.weight(2.2f), verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                RemoteButton(Modifier.width(80.dp), icon = Icons.Default.KeyboardArrowUp, repeat = true) {
-                    send(BraviaClient.Code.UP)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RemoteButton(Modifier.width(72.dp), icon = Icons.Default.KeyboardArrowLeft, repeat = true) {
-                        send(BraviaClient.Code.LEFT)
-                    }
-                    RemoteButton(Modifier.width(72.dp), label = "OK", color = Color(0xFF3D5AFE)) {
-                        send(BraviaClient.Code.CONFIRM)
-                    }
-                    RemoteButton(Modifier.width(72.dp), icon = Icons.Default.KeyboardArrowRight, repeat = true) {
-                        send(BraviaClient.Code.RIGHT)
-                    }
-                }
-                RemoteButton(Modifier.width(80.dp), icon = Icons.Default.KeyboardArrowDown, repeat = true) {
-                    send(BraviaClient.Code.DOWN)
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.ExpandLess, tall = true) {
-                    send(BraviaClient.Code.CH_UP)
-                }
-                Text("CH", fontSize = 12.sp)
-                RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.ExpandMore, tall = true) {
-                    send(BraviaClient.Code.CH_DOWN)
+        // ページ本体(左右スワイプ)
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            pageSpacing = 16.dp
+        ) { page ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Spacer(Modifier.height(2.dp))
+                when (page) {
+                    0 -> MainPage(onSend) { togglePower() }
+                    1 -> ChannelPage(onSend)
+                    else -> InputPage(apps, onSend, { loadApps() }) { launchApp(it) }
                 }
             }
         }
 
-        // 戻る / ホーム / オプション
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RemoteButton(Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.ArrowBack, label = "戻る") {
-                send(BraviaClient.Code.BACK)
-            }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.Home, label = "ホーム") {
-                send(BraviaClient.Code.HOME)
-            }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.MoreVert, label = "オプション") {
-                send(BraviaClient.Code.OPTIONS)
-            }
-        }
-
-        // 再生コントロール
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.FastRewind, small = true) { send(BraviaClient.Code.REWIND) }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.PlayArrow, small = true) { send(BraviaClient.Code.PLAY) }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.Pause, small = true) { send(BraviaClient.Code.PAUSE) }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.Stop, small = true) { send(BraviaClient.Code.STOP) }
-            RemoteButton(Modifier.weight(1f), icon = Icons.Default.FastForward, small = true) { send(BraviaClient.Code.FORWARD) }
+        // 操作ページ以外では音量バーを常時表示
+        if (pagerState.currentPage != 0) {
+            QuickVolumeBar(onSend)
         }
     }
 
@@ -254,12 +232,235 @@ fun RemoteScreen() {
     }
 }
 
+// ───────── ページ1: 操作 (電源・入力・十字キー・音量/ch) ─────────
+@Composable
+fun MainPage(onSend: (String) -> Unit, onPower: () -> Unit) {
+    BtnRow {
+        RemoteButton(
+            Modifier.weight(1f), icon = Icons.Default.PowerSettingsNew,
+            color = Color(0xFFB3261E), contentColor = Color.White
+        ) { onPower() }
+        RemoteButton(Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.Input, label = "入力切換") {
+            onSend(Code.INPUT)
+        }
+        RemoteButton(Modifier.weight(1f), label = "画面表示") { onSend(Code.DISPLAY) }
+    }
+    Spacer(Modifier.height(6.dp))
+    // 十字キー 3x3 (純正風: 戻る ↑ ホーム / ← OK → / オプション ↓ 番組表)
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.ArrowBack, label = "戻る") {
+            onSend(Code.BACK)
+        }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.KeyboardArrowUp, repeat = true) {
+            onSend(Code.UP)
+        }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.Home, label = "ホーム") {
+            onSend(Code.HOME)
+        }
+    }
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.KeyboardArrowLeft, repeat = true) {
+            onSend(Code.LEFT)
+        }
+        RemoteButton(
+            Modifier.weight(1f), label = "OK", big = true,
+            color = Color(0xFF3D5AFE), contentColor = Color.White
+        ) { onSend(Code.CONFIRM) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.KeyboardArrowRight, repeat = true) {
+            onSend(Code.RIGHT)
+        }
+    }
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.MoreVert, label = "オプション") {
+            onSend(Code.OPTIONS)
+        }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.KeyboardArrowDown, repeat = true) {
+            onSend(Code.DOWN)
+        }
+        RemoteButton(Modifier.weight(1f), label = "番組表") { onSend(Code.EPG) }
+    }
+    Spacer(Modifier.height(6.dp))
+    // 音量 / ミュート / チャンネル
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.VolumeUp, tall = true, repeat = true) {
+                onSend(Code.VOL_UP)
+            }
+            Text("音量", fontSize = 12.sp)
+            RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.VolumeDown, tall = true, repeat = true) {
+                onSend(Code.VOL_DOWN)
+            }
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            RemoteButton(
+                Modifier.fillMaxWidth(), icon = Icons.Default.VolumeOff, label = "ミュート", tall = true
+            ) { onSend(Code.MUTE) }
+        }
+        Column(
+            Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.ExpandLess, tall = true) {
+                onSend(Code.CH_UP)
+            }
+            Text("CH", fontSize = 12.sp)
+            RemoteButton(Modifier.fillMaxWidth(), icon = Icons.Default.ExpandMore, tall = true) {
+                onSend(Code.CH_DOWN)
+            }
+        }
+    }
+}
+
+// ───────── ページ2: チャンネル (放送切替・テンキー1〜12・色ボタン) ─────────
+@Composable
+fun ChannelPage(onSend: (String) -> Unit) {
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), label = "地デジ", small = true) { onSend(Code.DIGITAL) }
+        RemoteButton(Modifier.weight(1f), label = "BS", small = true) { onSend(Code.BS) }
+        RemoteButton(Modifier.weight(1f), label = "CS", small = true) { onSend(Code.CS) }
+    }
+    for (row in listOf(listOf(1, 2, 3), listOf(4, 5, 6), listOf(7, 8, 9), listOf(10, 11, 12))) {
+        BtnRow {
+            row.forEach { n ->
+                RemoteButton(Modifier.weight(1f), label = "$n", big = true) { onSend(Code.num(n)) }
+            }
+        }
+    }
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), label = "dボタン", small = true) { onSend(Code.DDATA) }
+        RemoteButton(Modifier.weight(1f), label = "字幕", small = true) { onSend(Code.SUBTITLE) }
+        RemoteButton(Modifier.weight(1f), label = "番組表", small = true) { onSend(Code.EPG) }
+    }
+    BtnRow {
+        RemoteButton(
+            Modifier.weight(1f), label = "青", small = true,
+            color = Color(0xFF1565C0), contentColor = Color.White
+        ) { onSend(Code.BLUE) }
+        RemoteButton(
+            Modifier.weight(1f), label = "赤", small = true,
+            color = Color(0xFFC62828), contentColor = Color.White
+        ) { onSend(Code.RED) }
+        RemoteButton(
+            Modifier.weight(1f), label = "緑", small = true,
+            color = Color(0xFF2E7D32), contentColor = Color.White
+        ) { onSend(Code.GREEN) }
+        RemoteButton(
+            Modifier.weight(1f), label = "黄", small = true,
+            color = Color(0xFFF9A825), contentColor = Color.Black
+        ) { onSend(Code.YELLOW) }
+    }
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.ExpandMore, label = "CH −", repeat = true) {
+            onSend(Code.CH_DOWN)
+        }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.ExpandLess, label = "CH ＋", repeat = true) {
+            onSend(Code.CH_UP)
+        }
+    }
+}
+
+// ───────── ページ3: 入力・再生・アプリ ─────────
+@Composable
+fun InputPage(
+    apps: List<AppInfo>,
+    onSend: (String) -> Unit,
+    onReloadApps: () -> Unit,
+    onLaunch: (String) -> Unit
+) {
+    SectionTitle("入力切換")
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), label = "HDMI1", small = true) { onSend(Code.HDMI1) }
+        RemoteButton(Modifier.weight(1f), label = "HDMI2", small = true) { onSend(Code.HDMI2) }
+        RemoteButton(Modifier.weight(1f), label = "HDMI3", small = true) { onSend(Code.HDMI3) }
+        RemoteButton(Modifier.weight(1f), label = "HDMI4", small = true) { onSend(Code.HDMI4) }
+    }
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.Input, label = "入力切換", small = true) {
+            onSend(Code.INPUT)
+        }
+        RemoteButton(Modifier.weight(1f), label = "画面消去", small = true) { onSend(Code.PIC_OFF) }
+    }
+
+    SectionTitle("再生")
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.SkipPrevious, small = true) { onSend(Code.PREV) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.FastRewind, small = true) { onSend(Code.REWIND) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.PlayArrow, small = true) { onSend(Code.PLAY) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.Pause, small = true) { onSend(Code.PAUSE) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.Stop, small = true) { onSend(Code.STOP) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.FastForward, small = true) { onSend(Code.FORWARD) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.SkipNext, small = true) { onSend(Code.NEXT) }
+    }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "アプリ", modifier = Modifier.weight(1f), fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TextButton(onClick = onReloadApps) { Text("更新") }
+    }
+    if (apps.isEmpty()) {
+        Text(
+            "アプリ一覧を取得できませんでした。テレビの電源と登録を確認して「更新」を押してください。",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    apps.chunked(2).forEach { pair ->
+        BtnRow {
+            pair.forEach { app ->
+                RemoteButton(Modifier.weight(1f), label = app.title, small = true) { onLaunch(app.uri) }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+fun QuickVolumeBar(onSend: (String) -> Unit) {
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.VolumeDown, small = true, repeat = true) {
+            onSend(Code.VOL_DOWN)
+        }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.VolumeOff, small = true) { onSend(Code.MUTE) }
+        RemoteButton(Modifier.weight(1f), icon = Icons.Default.VolumeUp, small = true, repeat = true) {
+            onSend(Code.VOL_UP)
+        }
+    }
+}
+
+@Composable
+fun SectionTitle(text: String) {
+    Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+fun BtnRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+/**
+ * リモコンボタン。通常は「指を離したとき」に1回送信(スワイプ操作で誤送信しない)。
+ * repeat=true は長押しで連続送信。
+ */
 @Composable
 fun RemoteButton(
     modifier: Modifier = Modifier,
     label: String? = null,
     icon: ImageVector? = null,
     color: Color = MaterialTheme.colorScheme.surfaceVariant,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     big: Boolean = false,
     small: Boolean = false,
     tall: Boolean = false,
@@ -268,6 +469,7 @@ fun RemoteButton(
 ) {
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onClick)
+    var pressed by remember { mutableStateOf(false) }
     val height = when {
         tall -> 64.dp
         small -> 44.dp
@@ -277,22 +479,47 @@ fun RemoteButton(
         modifier = modifier
             .height(height)
             .pointerInput(repeat) {
-                detectTapGestures(onPress = {
-                    current()
-                    if (repeat) {
-                        val job = scope.launch {
-                            delay(400)
-                            while (true) { current(); delay(150) }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    try {
+                        val slop = viewConfiguration.touchSlop
+                        var upped = false
+                        val timedOut = withTimeoutOrNull(if (repeat) 400L else Long.MAX_VALUE) {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (ch.changedToUp()) { upped = true; break }
+                                if (ch.isConsumed || (ch.position - down.position).getDistance() > slop) break
+                            }
+                        } == null
+                        if (timedOut) {
+                            // 長押し: 即送信して以降は連続送信
+                            current()
+                            val job = scope.launch {
+                                delay(150)
+                                while (true) { current(); delay(150) }
+                            }
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (ch.changedToUp() || ch.isConsumed) break
+                                }
+                            } finally {
+                                job.cancel()
+                            }
+                        } else if (upped) {
+                            current()
                         }
-                        tryAwaitRelease()
-                        job.cancel()
-                    } else {
-                        tryAwaitRelease()
+                    } finally {
+                        pressed = false
                     }
-                })
+                }
             },
         shape = RoundedCornerShape(16.dp),
-        color = color
+        color = if (pressed) color.copy(alpha = 0.55f) else color,
+        contentColor = contentColor
     ) {
         Box(contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -300,8 +527,15 @@ fun RemoteButton(
                 if (label != null) {
                     Text(
                         label,
-                        fontSize = when { big -> 22.sp; small -> 12.sp; icon != null -> 10.sp; else -> 14.sp },
-                        fontWeight = if (big) FontWeight.Bold else FontWeight.Medium
+                        fontSize = when {
+                            big -> 22.sp
+                            small -> 12.sp
+                            icon != null -> 10.sp
+                            else -> 14.sp
+                        },
+                        fontWeight = if (big) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
