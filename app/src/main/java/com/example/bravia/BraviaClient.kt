@@ -9,6 +9,8 @@ import java.net.URL
 
 data class AppInfo(val title: String, val uri: String)
 
+data class RemoteKey(val name: String, val code: String)
+
 /** Sony BRAVIA IP Control (IRCC / REST) クライアント。認証は PSK または PIN登録で得たクッキー。 */
 class BraviaClient(
     private val host: String,
@@ -46,6 +48,12 @@ class BraviaClient(
         const val PREV = "AAAAAgAAAJcAAAA8Aw=="
         const val NEXT = "AAAAAgAAAJcAAAA9Aw=="
         const val PIC_OFF = "AAAAAQAAAAEAAAA+Aw=="
+        const val SYNC_MENU = "AAAAAgAAABoAAABYAw=="
+        const val FAVORITES = "AAAAAgAAAHcAAAB2Aw=="
+        const val AUDIO = "AAAAAQAAAAEAAAAXAw=="
+        const val WIDE = "AAAAAgAAAKQAAAA9Aw=="
+        const val SLEEP = "AAAAAQAAAAEAAAAvAw=="
+        const val JUMP = "AAAAAQAAAAEAAAA7Aw=="
         const val PLAY = "AAAAAgAAAJcAAAAaAw=="
         const val PAUSE = "AAAAAgAAAJcAAAAZAw=="
         const val STOP = "AAAAAgAAAJcAAAAYAw=="
@@ -195,6 +203,17 @@ class BraviaClient(
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
                 AppInfo(o.getString("title"), o.getString("uri"))
+            }
+        }
+    }
+
+    /** このテレビが対応しているリモコンボタン(名前とIRCCコード)の一覧。 */
+    suspend fun getRemoteKeys(): Result<List<RemoteKey>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val arr = rest("system", "getRemoteControllerInfo", "[]").getJSONArray("result").getJSONArray(1)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                RemoteKey(o.getString("name"), o.getString("value"))
             }
         }
     }

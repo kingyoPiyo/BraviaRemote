@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val PAGE_TITLES = listOf("操作", "チャンネル", "入力・アプリ")
+private val PAGE_TITLES = listOf("操作", "チャンネル", "入力・アプリ", "その他")
 
 @Composable
 fun RemoteScreen() {
@@ -60,6 +60,7 @@ fun RemoteScreen() {
     var menuOpen by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    var keys by remember { mutableStateOf<List<RemoteKey>>(emptyList()) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val pagerState = rememberPagerState(pageCount = { PAGE_TITLES.size })
@@ -94,6 +95,15 @@ fun RemoteScreen() {
         }
     }
 
+    fun loadKeys() {
+        val c = client ?: return
+        scope.launch {
+            c.getRemoteKeys()
+                .onSuccess { keys = it }
+                .onFailure { status = "ボタン一覧を取得できません: ${it.message}" }
+        }
+    }
+
     fun launchApp(uri: String) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val c = client ?: return
@@ -106,7 +116,9 @@ fun RemoteScreen() {
 
     LaunchedEffect(client) {
         apps = emptyList()
+        keys = emptyList()
         loadApps()
+        loadKeys()
     }
 
     val onSend: (String) -> Unit = { send(it) }
@@ -178,7 +190,7 @@ fun RemoteScreen() {
                         .clickable { scope.launch { pagerState.animateScrollToPage(i) } }
                         .padding(vertical = 8.dp),
                     textAlign = TextAlign.Center,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                     color = if (selected) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant
@@ -205,7 +217,8 @@ fun RemoteScreen() {
                 when (page) {
                     0 -> MainPage(onSend) { togglePower() }
                     1 -> ChannelPage(onSend)
-                    else -> InputPage(apps, onSend, { loadApps() }) { launchApp(it) }
+                    2 -> InputPage(apps, onSend, { loadApps() }) { launchApp(it) }
+                    else -> OtherPage(keys, onSend) { loadKeys() }
                 }
             }
         }
@@ -264,7 +277,8 @@ fun MainPage(onSend: (String) -> Unit, onPower: () -> Unit) {
         }
         RemoteButton(
             Modifier.weight(1f), label = "OK", big = true,
-            color = Color(0xFF3D5AFE), contentColor = Color.White
+            color = Color(0xFF3D5AFE), contentColor = Color.White,
+            onLongClick = { onSend(Code.OPTIONS) }
         ) { onSend(Code.CONFIRM) }
         RemoteButton(Modifier.weight(1f), icon = Icons.Default.KeyboardArrowRight, repeat = true) {
             onSend(Code.RIGHT)
@@ -422,6 +436,50 @@ fun InputPage(
     }
 }
 
+// ───────── ページ4: レコーダー・その他 (TVが対応する全ボタン) ─────────
+@Composable
+fun OtherPage(keys: List<RemoteKey>, onSend: (String) -> Unit, onReload: () -> Unit) {
+    SectionTitle("レコーダー連携・その他")
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), label = "Syncメニュー", small = true) { onSend(Code.SYNC_MENU) }
+        RemoteButton(Modifier.weight(1f), label = "お気に入り", small = true) { onSend(Code.FAVORITES) }
+        RemoteButton(Modifier.weight(1f), label = "音声切換", small = true) { onSend(Code.AUDIO) }
+    }
+    BtnRow {
+        RemoteButton(Modifier.weight(1f), label = "ワイド", small = true) { onSend(Code.WIDE) }
+        RemoteButton(Modifier.weight(1f), label = "スリープ", small = true) { onSend(Code.SLEEP) }
+        RemoteButton(Modifier.weight(1f), label = "ジャンプ", small = true) { onSend(Code.JUMP) }
+    }
+
+    var filter by remember { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "このテレビが対応する全ボタン", modifier = Modifier.weight(1f), fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TextButton(onClick = onReload) { Text("更新") }
+    }
+    OutlinedTextField(
+        filter, { filter = it },
+        label = { Text("ボタン名で絞り込み (例: Recorder)") },
+        singleLine = true, modifier = Modifier.fillMaxWidth()
+    )
+    if (keys.isEmpty()) {
+        Text(
+            "ボタン一覧を取得できませんでした。テレビの電源と登録を確認して「更新」を押してください。",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    keys.filter { it.name.contains(filter.trim(), ignoreCase = true) }.chunked(3).forEach { row ->
+        BtnRow {
+            row.forEach { k ->
+                RemoteButton(Modifier.weight(1f), label = k.name, small = true) { onSend(k.code) }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
 @Composable
 fun QuickVolumeBar(onSend: (String) -> Unit) {
     BtnRow {
@@ -465,10 +523,12 @@ fun RemoteButton(
     small: Boolean = false,
     tall: Boolean = false,
     repeat: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onClick)
+    val currentLong by rememberUpdatedState(onLongClick)
     var pressed by remember { mutableStateOf(false) }
     val height = when {
         tall -> 64.dp
@@ -478,14 +538,19 @@ fun RemoteButton(
     Surface(
         modifier = modifier
             .height(height)
-            .pointerInput(repeat) {
+            .pointerInput(repeat, onLongClick != null) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     pressed = true
                     try {
                         val slop = viewConfiguration.touchSlop
                         var upped = false
-                        val timedOut = withTimeoutOrNull(if (repeat) 400L else Long.MAX_VALUE) {
+                        val timeoutMs = when {
+                            repeat -> 400L
+                            onLongClick != null -> 500L
+                            else -> Long.MAX_VALUE
+                        }
+                        val timedOut = withTimeoutOrNull(timeoutMs) {
                             while (true) {
                                 val ev = awaitPointerEvent()
                                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
@@ -493,7 +558,15 @@ fun RemoteButton(
                                 if (ch.isConsumed || (ch.position - down.position).getDistance() > slop) break
                             }
                         } == null
-                        if (timedOut) {
+                        if (timedOut && !repeat) {
+                            // OK長押しなど: 長押し専用の動作を1回だけ実行
+                            currentLong?.invoke()
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (ch.changedToUp() || ch.isConsumed) break
+                            }
+                        } else if (timedOut) {
                             // 長押し: 即送信して以降は連続送信
                             current()
                             val job = scope.launch {
