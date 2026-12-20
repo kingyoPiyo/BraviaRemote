@@ -61,6 +61,10 @@ fun RemoteScreen() {
     var status by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var keys by remember { mutableStateOf<List<RemoteKey>>(emptyList()) }
+    var okLongCode by remember { mutableStateOf(store.okLongCode()) }
+    var okLongName by remember { mutableStateOf(store.okLongName()) }
+    var showAtvPair by remember { mutableStateOf(false) }
+    var atvPaired by remember(tv) { mutableStateOf(tv != null && store.isAtvPaired(tv.host)) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val pagerState = rememberPagerState(pageCount = { PAGE_TITLES.size })
@@ -119,6 +123,25 @@ fun RemoteScreen() {
         keys = emptyList()
         loadApps()
         loadKeys()
+    }
+
+    fun okLongPress() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val t = tv
+        if (t != null && atvPaired) {
+            scope.launch {
+                AtvRemote.longPress(t.host, AtvRemote.KEY_DPAD_CENTER)
+                    .onSuccess { status = "" }
+                    .onFailure { status = "長押し送信失敗: ${it.message}" }
+            }
+        } else {
+            send(okLongCode)
+        }
+    }
+
+    LaunchedEffect(tv?.host, atvPaired) {
+        val t = tv
+        if (t != null && atvPaired) AtvRemote.prepare(t.host)
     }
 
     val onSend: (String) -> Unit = { send(it) }
@@ -215,10 +238,24 @@ fun RemoteScreen() {
             ) {
                 Spacer(Modifier.height(2.dp))
                 when (page) {
-                    0 -> MainPage(onSend) { togglePower() }
+                    0 -> MainPage(onSend, { okLongPress() }) { togglePower() }
                     1 -> ChannelPage(onSend)
                     2 -> InputPage(apps, onSend, { loadApps() }) { launchApp(it) }
-                    else -> OtherPage(keys, onSend) { loadKeys() }
+                    else -> OtherPage(
+                        keys, onSend, okLongName,
+                        { k ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            store.setOkLong(k.name, k.code)
+                            okLongCode = k.code
+                            okLongName = k.name
+                        },
+                        {
+                            store.resetOkLong()
+                            okLongCode = store.okLongCode()
+                            okLongName = store.okLongName()
+                        },
+                        atvPaired, { showAtvPair = true }
+                    ) { loadKeys() }
                 }
             }
         }
@@ -227,6 +264,18 @@ fun RemoteScreen() {
         if (pagerState.currentPage != 0) {
             QuickVolumeBar(onSend)
         }
+    }
+
+    if (showAtvPair && tv != null) {
+        AtvPairDialog(
+            host = tv.host,
+            onDismiss = { showAtvPair = false },
+            onPaired = {
+                store.setAtvPaired(tv.host, true)
+                atvPaired = true
+                showAtvPair = false
+            }
+        )
     }
 
     if (showAdd) {
@@ -247,7 +296,7 @@ fun RemoteScreen() {
 
 // ───────── ページ1: 操作 (電源・入力・十字キー・音量/ch) ─────────
 @Composable
-fun MainPage(onSend: (String) -> Unit, onPower: () -> Unit) {
+fun MainPage(onSend: (String) -> Unit, onOkLong: () -> Unit, onPower: () -> Unit) {
     BtnRow {
         RemoteButton(
             Modifier.weight(1f), icon = Icons.Default.PowerSettingsNew,
@@ -278,7 +327,7 @@ fun MainPage(onSend: (String) -> Unit, onPower: () -> Unit) {
         RemoteButton(
             Modifier.weight(1f), label = "OK", big = true,
             color = Color(0xFF3D5AFE), contentColor = Color.White,
-            onLongClick = { onSend(Code.OPTIONS) }
+            onLongClick = onOkLong
         ) { onSend(Code.CONFIRM) }
         RemoteButton(Modifier.weight(1f), icon = Icons.Default.KeyboardArrowRight, repeat = true) {
             onSend(Code.RIGHT)
@@ -438,7 +487,26 @@ fun InputPage(
 
 // ───────── ページ4: レコーダー・その他 (TVが対応する全ボタン) ─────────
 @Composable
-fun OtherPage(keys: List<RemoteKey>, onSend: (String) -> Unit, onReload: () -> Unit) {
+fun OtherPage(
+    keys: List<RemoteKey>,
+    onSend: (String) -> Unit,
+    okLongName: String,
+    onAssign: (RemoteKey) -> Unit,
+    onResetOkLong: () -> Unit,
+    atvPaired: Boolean,
+    onPairAtv: () -> Unit,
+    onReload: () -> Unit
+) {
+    SectionTitle("Google TV 連携 (OK長押し用)")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (atvPaired) "連携済み: OKの長押しを、実際のキー長押しとしてテレビに送ります"
+            else "未連携: ペアリングすると、OK長押しが純正リモコンと同じ動作になります",
+            modifier = Modifier.weight(1f), fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TextButton(onClick = onPairAtv) { Text(if (atvPaired) "再ペアリング" else "ペアリング") }
+    }
     SectionTitle("レコーダー連携・その他")
     BtnRow {
         RemoteButton(Modifier.weight(1f), label = "Syncメニュー", small = true) { onSend(Code.SYNC_MENU) }
@@ -452,6 +520,14 @@ fun OtherPage(keys: List<RemoteKey>, onSend: (String) -> Unit, onReload: () -> U
     }
 
     var filter by remember { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "OK長押し: $okLongName\n下の一覧でキーを長押しすると割り当てを変更できます",
+            modifier = Modifier.weight(1f), fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TextButton(onClick = onResetOkLong) { Text("初期化") }
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "このテレビが対応する全ボタン", modifier = Modifier.weight(1f), fontSize = 13.sp,
@@ -473,7 +549,9 @@ fun OtherPage(keys: List<RemoteKey>, onSend: (String) -> Unit, onReload: () -> U
     keys.filter { it.name.contains(filter.trim(), ignoreCase = true) }.chunked(3).forEach { row ->
         BtnRow {
             row.forEach { k ->
-                RemoteButton(Modifier.weight(1f), label = k.name, small = true) { onSend(k.code) }
+                RemoteButton(Modifier.weight(1f), label = k.name, small = true, onLongClick = { onAssign(k) }) {
+                    onSend(k.code)
+                }
             }
             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }

@@ -42,6 +42,24 @@ class TvStore(ctx: Context) {
     fun selectedId(): String? = p.getString("selected", null)
     fun select(id: String?) { p.edit().putString("selected", id).apply() }
 
+    /** OKボタン長押しに割り当てたキー(未設定ならオプション)。 */
+    fun okLongCode(): String = p.getString("ok_long_code", null) ?: BraviaClient.Code.OPTIONS
+    fun okLongName(): String = p.getString("ok_long_name", null) ?: "Options"
+    fun setOkLong(name: String, code: String) {
+        p.edit().putString("ok_long_code", code).putString("ok_long_name", name).apply()
+    }
+    fun resetOkLong() {
+        p.edit().remove("ok_long_code").remove("ok_long_name").apply()
+    }
+
+    /** Google TV リモコン連携(長押し用)のペアリング済みホスト。 */
+    fun isAtvPaired(host: String): Boolean = p.getStringSet("atv_paired", emptySet())?.contains(host) == true
+    fun setAtvPaired(host: String, paired: Boolean) {
+        val set = (p.getStringSet("atv_paired", emptySet()) ?: emptySet()).toMutableSet()
+        if (paired) set.add(host) else set.remove(host)
+        p.edit().putStringSet("atv_paired", set).apply()
+    }
+
     /** PIN登録時にTVへ伝えるクライアントID(端末ごとに固定)。 */
     fun clientId(): String =
         p.getString("cid", null) ?: UUID.randomUUID().toString().also { p.edit().putString("cid", it).apply() }
