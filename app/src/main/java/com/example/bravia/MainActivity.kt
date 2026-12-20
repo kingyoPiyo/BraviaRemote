@@ -3,6 +3,7 @@ package com.example.bravia
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,9 +38,25 @@ import com.example.bravia.BraviaClient.Code
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** アプリが前面にあるか(電源状態の定期取得を前面のときだけ行うため)。 */
+object AppState {
+    var resumed by mutableStateOf(false)
+}
+
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        AppState.resumed = true
+    }
+
+    override fun onPause() {
+        AppState.resumed = false
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AtvTls.init(applicationContext)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { RemoteScreen() }
@@ -64,11 +82,23 @@ fun RemoteScreen() {
     var okLongCode by remember { mutableStateOf(store.okLongCode()) }
     var okLongName by remember { mutableStateOf(store.okLongName()) }
     var showAtvPair by remember { mutableStateOf(false) }
+    var power by remember { mutableStateOf<String?>(null) }
     var atvPaired by remember(tv) { mutableStateOf(tv != null && store.isAtvPaired(tv.host)) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val pagerState = rememberPagerState(pageCount = { PAGE_TITLES.size })
     val client = remember(tv) { tv?.let { BraviaClient(it.host, it.psk, it.cookie) } }
+
+    suspend fun fetchPower() {
+        val c = client
+        if (c == null) {
+            power = null
+            return
+        }
+        c.getPowerStatus()
+            .onSuccess { power = it }
+            .onFailure { power = if (it.message?.contains("認証") == true) "auth" else "offline" }
+    }
 
     fun send(code: String) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -85,7 +115,16 @@ fun RemoteScreen() {
         if (client == null) { showAdd = true; return }
         scope.launch {
             client.togglePower()
-                .onSuccess { status = "" }
+                .onSuccess {
+                    status = ""
+                    // 状態が変わるまで少し待って再確認
+                    scope.launch {
+                        delay(1500)
+                        fetchPower()
+                        delay(3500)
+                        fetchPower()
+                    }
+                }
                 .onFailure { status = "電源操作失敗: ${it.message}" }
         }
     }
@@ -144,6 +183,16 @@ fun RemoteScreen() {
         if (t != null && atvPaired) AtvRemote.prepare(t.host)
     }
 
+    // 前面にいる間は5秒ごとに電源状態を確認
+    LaunchedEffect(client, AppState.resumed) {
+        if (!AppState.resumed) return@LaunchedEffect
+        power = null
+        while (true) {
+            fetchPower()
+            delay(5000)
+        }
+    }
+
     val onSend: (String) -> Unit = { send(it) }
 
     Column(
@@ -154,8 +203,9 @@ fun RemoteScreen() {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // ヘッダー: テレビ選択
-        Box {
+        // ヘッダー: テレビ選択 + 電源状態
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
             TextButton(onClick = { menuOpen = true }) {
                 Text(tv?.name ?: "テレビ未登録", style = MaterialTheme.typography.titleMedium)
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
@@ -192,6 +242,8 @@ fun RemoteScreen() {
                     )
                 }
             }
+        }
+        PowerChip(power)
         }
         if (status.isNotEmpty()) {
             Text(
@@ -568,6 +620,28 @@ fun QuickVolumeBar(onSend: (String) -> Unit) {
         RemoteButton(Modifier.weight(1f), icon = Icons.Default.VolumeUp, small = true, repeat = true) {
             onSend(Code.VOL_UP)
         }
+    }
+}
+
+/** テレビの電源状態表示。 */
+@Composable
+fun PowerChip(state: String?) {
+    val (text, color) = when (state) {
+        "active" -> "電源ON" to Color(0xFF2E7D32)
+        "standby" -> "スタンバイ" to Color(0xFFF9A825)
+        "activating" -> "起動中" to Color(0xFF1565C0)
+        "auth" -> "認証エラー" to Color(0xFFC62828)
+        "offline" -> "通信不可" to Color(0xFF757575)
+        else -> "確認中" to Color(0xFF757575)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .background(color, CircleShape)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(text, fontSize = 13.sp)
     }
 }
 

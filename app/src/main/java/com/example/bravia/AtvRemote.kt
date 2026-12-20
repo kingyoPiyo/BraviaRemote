@@ -1,22 +1,29 @@
 package com.example.bravia
 
 import android.annotation.SuppressLint
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.content.Context
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.math.BigInteger
 import java.net.InetSocketAddress
+import java.security.KeyFactory
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
-import java.util.Date
+import java.security.spec.PKCS8EncodedKeySpec
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -25,7 +32,6 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import javax.security.auth.x500.X500Principal
 
 /**
  * Google TV / Android TV リモコンプロトコル v2 (ポート6467でペアリング、6466で操作)。
@@ -113,40 +119,93 @@ object Pb {
 
 @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")
 object AtvTls {
-    private const val ALIAS = "bravia_atv_client"
+    private lateinit var appContext: Context
+    private var cached: Pair<PrivateKey, X509Certificate>? = null
 
-    /** 端末固有のクライアント証明書(自己署名)をAndroidKeyStoreに用意する。 */
-    private fun keyStore(): KeyStore {
-        val ks = KeyStore.getInstance("AndroidKeyStore")
-        ks.load(null)
-        if (!ks.containsAlias(ALIAS)) {
-            val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
-            kpg.initialize(
-                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
-                    .setDigests(
-                        KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA1, KeyProperties.DIGEST_SHA256,
-                        KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512
-                    )
-                    .setSignaturePaddings(
-                        KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS
-                    )
-                    .setKeySize(2048)
-                    .setCertificateSubject(X500Principal("CN=BraviaRemote"))
-                    .setCertificateSerialNumber(BigInteger.ONE)
-                    .setCertificateNotBefore(Date(0L))
-                    .setCertificateNotAfter(Date(4102444800000L))
-                    .build()
-            )
-            kpg.generateKeyPair()
-        }
-        return ks
+    fun init(ctx: Context) {
+        appContext = ctx.applicationContext
     }
 
-    fun clientCert(): X509Certificate = keyStore().getCertificate(ALIAS) as X509Certificate
+    // ---- 最小限のDERエンコード(自己署名証明書の生成用) ----
+    private fun der(tag: Int, content: ByteArray): ByteArray {
+        val len = content.size
+        val lenBytes = when {
+            len < 128 -> byteArrayOf(len.toByte())
+            len < 256 -> byteArrayOf(0x81.toByte(), len.toByte())
+            else -> byteArrayOf(0x82.toByte(), (len shr 8).toByte(), (len and 0xFF).toByte())
+        }
+        return byteArrayOf(tag.toByte()) + lenBytes + content
+    }
+
+    private fun seq(vararg parts: ByteArray): ByteArray =
+        der(0x30, parts.fold(ByteArray(0)) { a, b -> a + b })
+
+    private fun createSelfSigned(kp: KeyPair): X509Certificate {
+        val sha256Rsa = seq(
+            der(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B)),
+            der(0x05, ByteArray(0))
+        )
+        val name = seq(
+            der(0x31, seq(der(0x06, byteArrayOf(0x55, 0x04, 0x03)), der(0x0C, "BraviaRemote".toByteArray())))
+        )
+        val validity = seq(
+            der(0x17, "200101000000Z".toByteArray()),
+            der(0x18, "20991231235959Z".toByteArray())
+        )
+        val tbs = seq(
+            der(0xA0, der(0x02, byteArrayOf(0x02))), // version v3
+            der(0x02, byteArrayOf(0x01)),            // serial
+            sha256Rsa, name, validity, name,
+            kp.public.encoded
+        )
+        val sig = Signature.getInstance("SHA256withRSA").run {
+            initSign(kp.private)
+            update(tbs)
+            sign()
+        }
+        val cert = seq(tbs, sha256Rsa, der(0x03, byteArrayOf(0x00) + sig))
+        return CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(cert)) as X509Certificate
+    }
+
+    /** 端末固有のクライアント鍵と自己署名証明書(初回のみ生成して保存)。 */
+    @Synchronized
+    private fun credentials(): Pair<PrivateKey, X509Certificate> {
+        cached?.let { return it }
+        val prefs = appContext.getSharedPreferences("bravia_atv", Context.MODE_PRIVATE)
+        val k = prefs.getString("key", null)
+        val c = prefs.getString("cert", null)
+        if (k != null && c != null) {
+            try {
+                val priv = KeyFactory.getInstance("RSA")
+                    .generatePrivate(PKCS8EncodedKeySpec(Base64.decode(k, Base64.NO_WRAP)))
+                val cert = CertificateFactory.getInstance("X.509")
+                    .generateCertificate(ByteArrayInputStream(Base64.decode(c, Base64.NO_WRAP))) as X509Certificate
+                return (priv to cert).also { cached = it }
+            } catch (_: Exception) {
+                // 壊れていたら作り直す
+            }
+        }
+        val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val cert = createSelfSigned(kp)
+        prefs.edit()
+            .putString("key", Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
+            .putString("cert", Base64.encodeToString(cert.encoded, Base64.NO_WRAP))
+            .apply()
+        return (kp.private to cert).also { cached = it }
+    }
+
+    fun clientCert(): X509Certificate = credentials().second
 
     fun connect(host: String, port: Int, soTimeoutMs: Int): SSLSocket {
+        val (priv, cert) = credentials()
+        val pw = "bravia".toCharArray()
+        val ks = KeyStore.getInstance("PKCS12")
+        ks.load(null, null)
+        ks.setKeyEntry("client", priv, pw, arrayOf<Certificate>(cert))
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-        kmf.init(keyStore(), null)
+        kmf.init(ks, pw)
+
         val trustAll = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
             override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
