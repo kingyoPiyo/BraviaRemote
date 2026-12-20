@@ -82,6 +82,7 @@ fun RemoteScreen() {
     var okLongCode by remember { mutableStateOf(store.okLongCode()) }
     var okLongName by remember { mutableStateOf(store.okLongName()) }
     var showAtvPair by remember { mutableStateOf(false) }
+    var showReboot by remember { mutableStateOf(false) }
     var power by remember { mutableStateOf<String?>(null) }
     var atvPaired by remember(tv) { mutableStateOf(tv != null && store.isAtvPaired(tv.host)) }
     val scope = rememberCoroutineScope()
@@ -98,6 +99,17 @@ fun RemoteScreen() {
         c.getPowerStatus()
             .onSuccess { power = it }
             .onFailure { power = if (it.message?.contains("認証") == true) "auth" else "offline" }
+    }
+
+    fun reboot() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val c = client
+        if (c == null) { showAdd = true; return }
+        scope.launch {
+            c.reboot()
+                .onSuccess { status = "再起動を要求しました。しばらくお待ちください" }
+                .onFailure { status = "再起動に失敗: ${it.message}" }
+        }
     }
 
     fun send(code: String) {
@@ -290,7 +302,7 @@ fun RemoteScreen() {
             ) {
                 Spacer(Modifier.height(2.dp))
                 when (page) {
-                    0 -> MainPage(onSend, { okLongPress() }) { togglePower() }
+                    0 -> MainPage(onSend, { okLongPress() }, { showReboot = true }) { togglePower() }
                     1 -> ChannelPage(onSend)
                     2 -> InputPage(apps, onSend, { loadApps() }) { launchApp(it) }
                     else -> OtherPage(
@@ -316,6 +328,20 @@ fun RemoteScreen() {
         if (pagerState.currentPage != 0) {
             QuickVolumeBar(onSend)
         }
+    }
+
+    if (showReboot) {
+        AlertDialog(
+            onDismissRequest = { showReboot = false },
+            title = { Text("テレビを再起動") },
+            text = { Text("テレビ本体を再起動します。よろしいですか？") },
+            confirmButton = {
+                TextButton(onClick = { showReboot = false; reboot() }) { Text("再起動") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReboot = false }) { Text("キャンセル") }
+            }
+        )
     }
 
     if (showAtvPair && tv != null) {
@@ -348,11 +374,17 @@ fun RemoteScreen() {
 
 // ───────── ページ1: 操作 (電源・入力・十字キー・音量/ch) ─────────
 @Composable
-fun MainPage(onSend: (String) -> Unit, onOkLong: () -> Unit, onPower: () -> Unit) {
+fun MainPage(
+    onSend: (String) -> Unit,
+    onOkLong: () -> Unit,
+    onPowerLong: () -> Unit,
+    onPower: () -> Unit
+) {
     BtnRow {
         RemoteButton(
             Modifier.weight(1f), icon = Icons.Default.PowerSettingsNew,
-            color = Color(0xFFB3261E), contentColor = Color.White
+            color = Color(0xFFB3261E), contentColor = Color.White,
+            onLongClick = onPowerLong
         ) { onPower() }
         RemoteButton(Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.Input, label = "入力切換") {
             onSend(Code.INPUT)

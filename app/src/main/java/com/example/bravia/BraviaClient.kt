@@ -196,6 +196,14 @@ class BraviaClient(
         }
     }
 
+    /** テレビ本体を再起動する。 */
+    suspend fun reboot(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            rest("system", "requestReboot", "[]")
+            Unit
+        }
+    }
+
     /** TVにインストール済みのアプリ一覧(タイトルとURI)。 */
     suspend fun getApplicationList(): Result<List<AppInfo>> = withContext(Dispatchers.IO) {
         runCatching {
