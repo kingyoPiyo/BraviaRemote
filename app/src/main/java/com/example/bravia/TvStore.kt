@@ -42,16 +42,6 @@ class TvStore(ctx: Context) {
     fun selectedId(): String? = p.getString("selected", null)
     fun select(id: String?) { p.edit().putString("selected", id).apply() }
 
-    /** OKボタン長押しに割り当てたキー(未設定ならオプション)。 */
-    fun okLongCode(): String = p.getString("ok_long_code", null) ?: BraviaClient.Code.OPTIONS
-    fun okLongName(): String = p.getString("ok_long_name", null) ?: "Options"
-    fun setOkLong(name: String, code: String) {
-        p.edit().putString("ok_long_code", code).putString("ok_long_name", name).apply()
-    }
-    fun resetOkLong() {
-        p.edit().remove("ok_long_code").remove("ok_long_name").apply()
-    }
-
     /** Google TV リモコン連携(長押し用)のペアリング済みホスト。 */
     fun isAtvPaired(host: String): Boolean = p.getStringSet("atv_paired", emptySet())?.contains(host) == true
     fun setAtvPaired(host: String, paired: Boolean) {

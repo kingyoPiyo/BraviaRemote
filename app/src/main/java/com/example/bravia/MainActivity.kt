@@ -79,8 +79,6 @@ fun RemoteScreen() {
     var status by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var keys by remember { mutableStateOf<List<RemoteKey>>(emptyList()) }
-    var okLongCode by remember { mutableStateOf(store.okLongCode()) }
-    var okLongName by remember { mutableStateOf(store.okLongName()) }
     var showAtvPair by remember { mutableStateOf(false) }
     var showReboot by remember { mutableStateOf(false) }
     var power by remember { mutableStateOf<String?>(null) }
@@ -186,7 +184,7 @@ fun RemoteScreen() {
                     .onFailure { status = "長押し送信失敗: ${it.message}" }
             }
         } else {
-            send(okLongCode)
+            send(Code.OPTIONS)
         }
     }
 
@@ -305,21 +303,7 @@ fun RemoteScreen() {
                     0 -> MainPage(onSend, { okLongPress() }, { showReboot = true }) { togglePower() }
                     1 -> ChannelPage(onSend)
                     2 -> InputPage(apps, onSend, { loadApps() }) { launchApp(it) }
-                    else -> OtherPage(
-                        keys, onSend, okLongName,
-                        { k ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            store.setOkLong(k.name, k.code)
-                            okLongCode = k.code
-                            okLongName = k.name
-                        },
-                        {
-                            store.resetOkLong()
-                            okLongCode = store.okLongCode()
-                            okLongName = store.okLongName()
-                        },
-                        atvPaired, { showAtvPair = true }
-                    ) { loadKeys() }
+                    else -> OtherPage(keys, onSend, atvPaired, { showAtvPair = true }) { loadKeys() }
                 }
             }
         }
@@ -574,9 +558,6 @@ fun InputPage(
 fun OtherPage(
     keys: List<RemoteKey>,
     onSend: (String) -> Unit,
-    okLongName: String,
-    onAssign: (RemoteKey) -> Unit,
-    onResetOkLong: () -> Unit,
     atvPaired: Boolean,
     onPairAtv: () -> Unit,
     onReload: () -> Unit
@@ -606,14 +587,6 @@ fun OtherPage(
     var filter by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "OK長押し: $okLongName\n下の一覧でキーを長押しすると割り当てを変更できます",
-            modifier = Modifier.weight(1f), fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        TextButton(onClick = onResetOkLong) { Text("初期化") }
-    }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
             "このテレビが対応する全ボタン", modifier = Modifier.weight(1f), fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -633,9 +606,7 @@ fun OtherPage(
     keys.filter { it.name.contains(filter.trim(), ignoreCase = true) }.chunked(3).forEach { row ->
         BtnRow {
             row.forEach { k ->
-                RemoteButton(Modifier.weight(1f), label = k.name, small = true, onLongClick = { onAssign(k) }) {
-                    onSend(k.code)
-                }
+                RemoteButton(Modifier.weight(1f), label = k.name, small = true) { onSend(k.code) }
             }
             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }
